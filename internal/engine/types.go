@@ -98,9 +98,16 @@ type Deps struct {
 	FFmpeg      Runner
 	MergeTracks func(ctx context.Context, d Finished, dir string, r Reporter) []Track
 	OneStep     func() bool
-	OnChange    func() // state changed; called at most every Throttle
-	OnEvent     func(Event)
-	Throttle    time.Duration
+	// Accelerate hands the direct formats of a download to a multi-connection
+	// downloader (package accel): it rewrites info, yt-dlp's -J output, so
+	// the formats ids download through it, and returns the new dump and a
+	// function to call when the download ends. An error leaves the download
+	// to yt-dlp. It is used when the settings ask for more than one
+	// connection; nil turns it off.
+	Accelerate func(info []byte, ids []string, log func(string)) ([]byte, func(), error)
+	OnChange   func() // state changed; called at most every Throttle
+	OnEvent    func(Event)
+	Throttle   time.Duration
 }
 
 // Finished describes a completed download for AfterDownload.

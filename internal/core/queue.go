@@ -2,13 +2,18 @@ package core
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"time"
 
+	"github.com/pandyzhou/youtube-dl-gui/internal/accel"
 	"github.com/pandyzhou/youtube-dl-gui/internal/engine"
 	"github.com/pandyzhou/youtube-dl-gui/internal/httpx"
+	"github.com/pandyzhou/youtube-dl-gui/internal/proc"
 	"github.com/pandyzhou/youtube-dl-gui/internal/secrets"
+	"github.com/pandyzhou/youtube-dl-gui/internal/sites"
 	"github.com/pandyzhou/youtube-dl-gui/internal/translate"
 	"github.com/pandyzhou/youtube-dl-gui/internal/ytdlp"
 )
@@ -32,11 +37,67 @@ func (c *Core) AuthSecrets() ytdlp.AuthSecrets {
 	}
 }
 
+// pluginRunner runs yt-dlp with the app's plugin (package sites) when the
+// installed yt-dlp can load it.
+type pluginRunner struct {
+	engine.YtdlpRunner
+	dir   string
+	tools *Tools
+}
+
+func (r pluginRunner) Run(ctx context.Context, args []string, onLine func(proc.Line)) (int, error) {
+	if r.dir != "" {
+		if meta, err := r.tools.Manager().LoadMetadata(); err == nil && sites.Supported(meta.Versions["yt-dlp"]) {
+			args = append([]string{"--plugin-dirs", r.dir}, args...)
+		}
+	}
+	return r.YtdlpRunner.Run(ctx, args, onLine)
+}
+
+// ytdlpRunner runs the installed yt-dlp with the plugin.
+func ytdlpRunner(c *Core, tools *Tools) engine.Runner {
+	c.pluginOnce.Do(func() {
+		dir, err := sites.Install(filepath.Join(c.Dirs.Data, "yt-dlp-plugins"))
+		if err != nil {
+			slog.Warn("install yt-dlp plugin", "err", err)
+		}
+		c.pluginDir = dir
+	})
+	return pluginRunner{engine.YtdlpRunner{Path: tools.Manager().Path("yt-dlp"), BinDir: c.Dirs.Bin}, c.pluginDir, tools}
+}
+
+// accelerator is the multi-connection downloader for the engine's
+// Accelerate: as many connections as the settings ask for, through the
+// proxy, and none while yt-dlp must imitate a browser (the accelerator
+// cannot).
+func accelerator(c *Core) func(info []byte, ids []string, log func(string)) ([]byte, func(), error) {
+	server := accel.New(func() *http.Client {
+		network := c.Settings().Network
+		client := httpx.Client(network, 0)
+		if t, ok := client.Transport.(*http.Transport); ok && !network.EnableProxy {
+			t.Proxy = httpx.SystemProxy // as yt-dlp, which goes through it
+		}
+		return accel.ConfigureClient(client)
+	})
+	return func(info []byte, ids []string, log func(string)) ([]byte, func(), error) {
+		s := c.Settings()
+		if imp := s.Network.Impersonate; imp != "" && imp != "none" {
+			return nil, nil, errors.New("设置了模拟浏览器")
+		}
+		p, err := server.Prepare(info, ids, accel.Options{Connections: s.Performance.ConcurrentFragments, Log: log})
+		if err != nil {
+			return nil, nil, err
+		}
+		return p.Info, p.Release, nil
+	}
+}
+
 // NewEngine starts the download queue on the installed yt-dlp; downloads
 // wait while the tools are being installed or updated.
 func NewEngine(c *Core, tools *Tools, changed func(), events func(engine.Event)) *engine.Engine {
 	return engine.New(engine.Deps{
-		Runner:      engine.YtdlpRunner{Path: tools.Manager().Path("yt-dlp"), BinDir: c.Dirs.Bin},
+		Runner:      ytdlpRunner(c, tools),
+		Accelerate:  accelerator(c),
 		Settings:    c.Settings,
 		Preferences: c.Preferences,
 		Secrets:     c.AuthSecrets,
@@ -86,7 +147,7 @@ func translateEnv(c *Core, tools *Tools) translate.Env {
 		slog.Warn("read translation key", "err", err)
 	}
 	return translate.Env{
-		Runner:   engine.YtdlpRunner{Path: tools.Manager().Path("yt-dlp"), BinDir: c.Dirs.Bin},
+		Runner:   ytdlpRunner(c, tools),
 		Settings: settings,
 		Secrets:  c.AuthSecrets(),
 		APIKey:   key,

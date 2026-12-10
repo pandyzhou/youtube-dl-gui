@@ -45,8 +45,24 @@ func (e *Engine) oneStep(j *job, it *item, track ytdlp.TrackType, settings confi
 // downloadOneStep downloads an item in one step and reports whether it
 // did; false leaves the item to the usual download, as for a video that
 // comes as a single file.
-func (e *Engine) downloadOneStep(ctx context.Context, j *job, it *item, args []string, track ytdlp.TrackType, settings config.Settings, early *earlyWork) bool {
-	ids, filename, ok := e.selectFormats(ctx, args)
+// accelArgs, when set, are the arguments for the accelerator (see
+// runAccelerated): the formats are chosen from its dump and downloaded
+// through it, or as usual if it declines or fails.
+func (e *Engine) downloadOneStep(ctx context.Context, j *job, it *item, args, accelArgs []string, track ytdlp.TrackType, settings config.Settings, early *earlyWork) bool {
+	var ids []string
+	var filename string
+	var dump dumped
+	ok := false
+	if accelArgs != nil {
+		if dump, ok = e.dumpInfo(ctx, j, it, accelArgs); ok {
+			ids, filename = dump.ids, dump.filename
+			ok = len(ids) == 2 && filepath.IsAbs(filename)
+		}
+	}
+	if !ok && ctx.Err() == nil {
+		dump = dumped{}
+		ids, filename, ok = e.selectFormats(ctx, args)
+	}
 	if ctx.Err() != nil {
 		return false // the usual path ends as paused
 	}
@@ -62,7 +78,28 @@ func (e *Engine) downloadOneStep(ctx context.Context, j *job, it *item, args []s
 	e.appendLog(j, fmt.Sprintf("[one-step] Downloading %s and merging it with the subtitles in one pass", strings.Join(ids, "+")))
 
 	auth := ytdlp.AuthArgs(settings.Auth, e.secrets())
-	code, err := e.runYtdlp(ctx, j, it, partArgs(args[len(args)-1], ids, parts, dest, settings, it.video, auth), track)
+	plain := partArgs(args[len(args)-1], ids, parts, dest, settings, it.video, auth)
+	var code int
+	var err error
+	handled := false
+	if dump.raw != nil {
+		if load, release, ok := e.accelerate(j, dump.raw, ids); ok {
+			e.mu.Lock()
+			diags := append([]ytdlp.Diagnostic(nil), it.diagnostics...)
+			e.mu.Unlock()
+			code, err = e.runYtdlp(ctx, j, it, withLoad(plain, load), track)
+			release()
+			if handled = (err == nil && code == 0) || ctx.Err() != nil; !handled {
+				e.appendLog(j, "[accel] 多连接下载失败，改用 yt-dlp 自己的下载器重试")
+				e.mu.Lock()
+				it.diagnostics = diags
+				e.mu.Unlock()
+			}
+		}
+	}
+	if !handled {
+		code, err = e.runYtdlp(ctx, j, it, plain, track)
+	}
 	if err != nil || code != 0 || ctx.Err() != nil {
 		if early != nil {
 			early.cancel()

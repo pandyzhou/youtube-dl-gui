@@ -40,6 +40,8 @@ UI state lives on the main thread. The engine, tool installs and network calls r
 
 Translation hooks into downloads through three `Deps` callbacks: `BeforeDownload` starts translating beside the download, `AfterDownload` waits for its result (`Finished.Early`), and `MergeTracks` + `FFmpeg` + `OneStep` enable the one-step path (`onestep.go`): when translated subtitles go into an MKV, yt-dlp only downloads the separate streams into a `.ovd-parts-*` folder and a single ffmpeg run merges video, audio, cover and subtitle tracks.
 
+Multi-connection downloads (`Deps.Accelerate`, package `accel`, on when the "下载连接数" setting — `Performance.ConcurrentFragments` — is above 1): the engine runs the download's arguments with `-J`, `accel.Server.Prepare` rewrites the chosen direct (single file HTTP) formats in that dump to point at a local HTTP server, and yt-dlp downloads with `--load-info-json` and `-f <ids>`, writing, resuming, merging and post-processing as usual while the server fetches each format in pieces over several connections and streams the bytes to yt-dlp in order. HLS/DASH, live and impersonated formats are declined; a declined or failed accelerated run falls back to the plain run (which keeps `youtube:formats=dashy`). The one-step path uses the same dump for its format selection.
+
 `persist.go` saves the queue as versioned JSON including the fetched info; running downloads come back paused.
 
 ### ytdlp, formats, translate, binaries
@@ -47,6 +49,7 @@ Translation hooks into downloads through three `Deps` callbacks: `BeforeDownload
 - `ytdlp` is pure logic with no process handling: building arguments from settings, parsing `-J` info and progress lines, output templates, subtitle selection. Errors and warnings printed by yt-dlp are classified by the embedded `diagnostic_rules.json` into codes that `ui/diagnostics.go` explains. Much of it, with its tests, is ported from the original project — keep behaviour compatible when touching it.
 - `formats` holds the quality presets and link parsing (including the "video inside a playlist" choice in `mixed.go`).
 - `translate` fetches source subtitles with yt-dlp (json3 with word timings for YouTube auto captions, re-segmented into sentences), translates in batches through an OpenAI-compatible chat API with checkpoints for resuming (`checkpoint.go`, cache under `<data>/translate-cache`), and writes SRT/ASS (`output.go`).
+- `sites` is the app's yt-dlp plugin (Python, embedded, written to `<data>/yt-dlp-plugins` and passed with `--plugin-dirs` by `core.ytdlpRunner` when the installed yt-dlp is new enough): Douyin, Kuaishou and Xiaohongshu extractors, and `url_candidates` (official CDN nodes before PCDN) on bilibili formats, which `accel` speed-tests and switches between. It is adapted from link-downloader (GPL-3.0); keep the attribution in the file.
 - `binaries` installs yt-dlp, ffmpeg, ffprobe, deno and AtomicParsley from the Ed25519-signed manifest still published by the upstream project (jely2002), verifying SHA-256.
 
 ### UI

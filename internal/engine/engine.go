@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -540,8 +541,16 @@ func choice(j *job, video *ytdlp.Video) formats.Choice {
 	return formats.Resolve(formats.PresetByID(j.preset), fs)
 }
 
+// accelerating reports whether downloads go through the multi-connection
+// downloader.
+func (e *Engine) accelerating(settings config.Settings) bool {
+	return e.d.Accelerate != nil && settings.Performance.ConcurrentFragments > 1
+}
+
 // downloadArgs are the arguments of a download, in the old app's order.
-func (e *Engine) downloadArgs(j *job, it *item, settings config.Settings) ([]string, ytdlp.TrackType, error) {
+// accel leaves YouTube's plain formats single files, for the accelerator,
+// rather than fetching them as DASH fragments in parallel.
+func (e *Engine) downloadArgs(j *job, it *item, settings config.Settings, accel bool) ([]string, ytdlp.TrackType, error) {
 	c := choice(j, it.video)
 	output := c.ApplyAudioFormat(settings.Output)
 	filters := j.filters
@@ -556,7 +565,11 @@ func (e *Engine) downloadArgs(j *job, it *item, settings config.Settings) ([]str
 	args := []string{"--encoding", "utf-8"}
 	args = append(args, ytdlp.ProgressArgs()...)
 	args = append(args, ytdlp.PerformanceArgs(settings.Performance.ConcurrentFragments)...)
-	args = append(args, ytdlp.DownloadNetworkArgs(settings.Network, settings.Performance.ConcurrentFragments)...)
+	dashy := settings.Performance.ConcurrentFragments
+	if accel {
+		dashy = 1
+	}
+	args = append(args, ytdlp.DownloadNetworkArgs(settings.Network, dashy)...)
 	args = append(args, ytdlp.AuthArgs(settings.Auth, e.secrets())...)
 	args = append(args, ytdlp.SubtitleArgs(settings.Subtitles, inventory)...)
 	args = append(args, ytdlp.FormatArgs(c.Format, output)...)
@@ -592,7 +605,11 @@ func (e *Engine) download(ctx context.Context, j *job, it *item) {
 		e.mu.Unlock()
 		return
 	}
-	args, track, err := e.downloadArgs(j, it, settings)
+	args, track, err := e.downloadArgs(j, it, settings, false)
+	var accelArgs []string
+	if err == nil && e.accelerating(settings) {
+		accelArgs, _, _ = e.downloadArgs(j, it, settings, true)
+	}
 	if err == nil {
 		it.status, it.stage = StatusDownloading, ytdlp.StageInitializing
 	}
@@ -602,16 +619,23 @@ func (e *Engine) download(ctx context.Context, j *job, it *item) {
 		return
 	}
 	e.changed()
-	slog.Info("download", "job", j.id, "item", it.id, "summary", ytdlp.Summarize(args))
+	slog.Info("download", "job", j.id, "item", it.id, "summary", ytdlp.Summarize(args), "accel", accelArgs != nil)
 	var early *earlyWork
 	if e.d.BeforeDownload != nil && (e.d.AfterDownload != nil || e.d.MergeTracks != nil) {
 		early = e.startEarly(ctx, j, it, track)
 	}
-	if e.oneStep(j, it, track, settings) && e.downloadOneStep(ctx, j, it, args, track, settings, early) {
+	if e.oneStep(j, it, track, settings) && e.downloadOneStep(ctx, j, it, args, accelArgs, track, settings, early) {
 		return
 	}
 
-	code, err := e.runYtdlp(ctx, j, it, args, track)
+	var code int
+	handled := false
+	if accelArgs != nil {
+		code, handled, err = e.runAccelerated(ctx, j, it, accelArgs, track)
+	}
+	if !handled {
+		code, err = e.runYtdlp(ctx, j, it, args, track)
+	}
 	if err == nil && code == 0 && e.d.AfterDownload != nil && ctx.Err() == nil {
 		e.afterDownload(ctx, j, it, track, early)
 	} else if early != nil {
@@ -655,6 +679,116 @@ func (e *Engine) runYtdlp(ctx context.Context, j *job, it *item, args []string, 
 		e.mu.Unlock()
 		e.changed()
 	})
+}
+
+// runAccelerated downloads through the accelerator: yt-dlp dumps the
+// information of the download, the accelerator takes the formats yt-dlp
+// chose, and yt-dlp downloads them from the dump (--load-info-json),
+// post-processing them as usual. Not handled when the formats cannot go
+// through the accelerator or the download failed: the usual run then takes
+// over, resuming the partial files.
+func (e *Engine) runAccelerated(ctx context.Context, j *job, it *item, args []string, track ytdlp.TrackType) (int, bool, error) {
+	dump, ok := e.dumpInfo(ctx, j, it, args)
+	if ctx.Err() != nil {
+		return -1, true, ctx.Err() // paused or removed
+	}
+	if !ok {
+		return 0, false, nil
+	}
+	load, release, ok := e.accelerate(j, dump.raw, dump.ids)
+	if !ok {
+		return 0, false, nil
+	}
+	defer release()
+	e.mu.Lock()
+	diags := append([]ytdlp.Diagnostic(nil), it.diagnostics...)
+	e.mu.Unlock()
+	code, err := e.runYtdlp(ctx, j, it, withLoad(args, load, "-f", strings.Join(dump.ids, "+")), track)
+	if (err == nil && code == 0) || ctx.Err() != nil {
+		return code, true, err
+	}
+	e.appendLog(j, "[accel] 多连接下载失败，改用 yt-dlp 自己的下载器重试")
+	e.mu.Lock()
+	it.diagnostics = diags // the retry shows its own problems
+	e.mu.Unlock()
+	return code, false, err
+}
+
+// dumped is yt-dlp's information dump (-J) of a download.
+type dumped struct {
+	raw      []byte
+	ids      []string // the formats yt-dlp chose
+	filename string   // the file it would write
+}
+
+// dumpInfo runs a download's arguments (the URL last) with -J: what yt-dlp
+// would download and under what name, with the addresses of the formats.
+// Its warnings show on the item when it succeeds.
+func (e *Engine) dumpInfo(ctx context.Context, j *job, it *item, args []string) (dumped, bool) {
+	url := args[len(args)-1]
+	run := append(append([]string(nil), args[:len(args)-1]...), "-J", url)
+	var raw string
+	var diags []ytdlp.Diagnostic
+	code, err := e.d.Runner.Run(ctx, run, func(l proc.Line) {
+		if !l.Stderr && strings.HasPrefix(l.Text, "{") {
+			raw = l.Text
+			return
+		}
+		e.appendLog(j, l.Text)
+		if d := ytdlp.ParseDiagnostic(l.Text); d != nil && d.Level != ytdlp.LevelError {
+			diags = append(diags, *d)
+		}
+	})
+	if err != nil || code != 0 || raw == "" {
+		return dumped{}, false
+	}
+	var sel struct {
+		Type     string `json:"_type"`
+		FormatID string `json:"format_id"`
+		Filename string `json:"filename"`
+	}
+	if json.Unmarshal([]byte(raw), &sel) != nil || (sel.Type != "" && sel.Type != "video") || sel.FormatID == "" {
+		return dumped{}, false
+	}
+	e.mu.Lock()
+	it.diagnostics = appendDiagnostics(it.diagnostics, diags...)
+	e.mu.Unlock()
+	return dumped{raw: []byte(raw), ids: strings.Split(sel.FormatID, "+"), filename: sel.Filename}, true
+}
+
+// accelerate hands a dump to the accelerator and writes the rewritten one
+// to a file for --load-info-json; release ends it and removes the file.
+func (e *Engine) accelerate(j *job, raw []byte, ids []string) (string, func(), bool) {
+	info, done, err := e.d.Accelerate(raw, ids, func(line string) { e.appendLog(j, "[accel] "+line) })
+	if err != nil {
+		e.appendLog(j, "[accel] 不用多连接下载："+err.Error())
+		return "", nil, false
+	}
+	f, err := os.CreateTemp("", "lumadl-info-*.json")
+	if err == nil {
+		_, err = f.Write(info)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		done()
+		if f != nil {
+			os.Remove(f.Name())
+		}
+		e.appendLog(j, "[accel] 不用多连接下载："+err.Error())
+		return "", nil, false
+	}
+	e.appendLog(j, fmt.Sprintf("[accel] 多连接下载格式 %s", strings.Join(ids, "+")))
+	return f.Name(), func() { done(); os.Remove(f.Name()) }, true
+}
+
+// withLoad replaces the URL at the end of args with the dump at path, plus
+// extra arguments.
+func withLoad(args []string, path string, extra ...string) []string {
+	out := append([]string(nil), args[:len(args)-1]...)
+	out = append(out, extra...)
+	return append(out, "--load-info-json", path)
 }
 
 // subtitlesOnly makes the subtitles of a file downloaded before.

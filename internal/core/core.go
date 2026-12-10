@@ -43,6 +43,9 @@ type Core struct {
 	mu          sync.RWMutex
 	settings    config.Settings
 	preferences config.Preferences
+
+	pluginOnce sync.Once
+	pluginDir  string // the yt-dlp plugin, once installed; "" if it failed
 }
 
 // Open loads the settings (importing the Tauri app's on first run) and
