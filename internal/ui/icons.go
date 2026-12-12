@@ -52,6 +52,12 @@ var (
 	chevronSVG []byte
 	//go:embed icons/image.svg
 	imageSVG []byte
+	//go:embed icons/folder.svg
+	folderPlainSVG []byte
+	//go:embed icons/file.svg
+	fileSVG []byte
+	//go:embed icons/cloud-download.svg
+	cloudSVG []byte
 
 	iconQueue      = ui.MustParseSVG(queueSVG)
 	iconSettings   = ui.MustParseSVG(settingsSVG)
@@ -75,6 +81,9 @@ var (
 	iconBack       = ui.MustParseSVG(backSVG)
 	iconChevron    = ui.MustParseSVG(chevronSVG)
 	iconImage      = ui.MustParseSVG(imageSVG)
+	iconFolderItem = ui.MustParseSVG(folderPlainSVG)
+	iconFile       = ui.MustParseSVG(fileSVG)
+	iconCloud      = ui.MustParseSVG(cloudSVG)
 )
 
 //go:embed icons/app.png

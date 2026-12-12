@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  GOFLAGS: -mod=readonly
+  GOFLAGS: -mod=readonly -tags=nowebtorrent,purego_utp
 
 jobs:
   test:

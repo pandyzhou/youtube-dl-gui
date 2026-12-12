@@ -105,9 +105,13 @@ type Deps struct {
 	// to yt-dlp. It is used when the settings ask for more than one
 	// connection; nil turns it off.
 	Accelerate func(info []byte, ids []string, log func(string)) ([]byte, func(), error)
-	OnChange   func() // state changed; called at most every Throttle
-	OnEvent    func(Event)
-	Throttle   time.Duration
+	// Gallery downloads the images of an image post (Video.Gallery) into a
+	// folder named after it under dir, reporting the files done, and
+	// returns the folder. Nil leaves such posts to yt-dlp.
+	Gallery  func(ctx context.Context, dir string, v *ytdlp.Video, progress func(done, total int), log func(string)) (string, error)
+	OnChange func() // state changed; called at most every Throttle
+	OnEvent  func(Event)
+	Throttle time.Duration
 }
 
 // Finished describes a completed download for AfterDownload.

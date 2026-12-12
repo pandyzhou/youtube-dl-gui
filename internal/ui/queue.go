@@ -71,6 +71,14 @@ type pendingLink struct {
 
 func (a *App) addLinks(start bool) {
 	urls, skipped := formats.ParseURLs(a.q.link)
+	if rest, took := a.takePanLinks(a.q.link, urls); took {
+		// Cloud drive, magnet and torrent links went to their page.
+		urls = rest
+		if len(urls) == 0 {
+			a.q.link, a.q.notice = "", ""
+			return
+		}
+	}
 	if len(urls) == 0 {
 		a.q.notice = "没有找到有效的链接，链接需要以 http:// 或 https:// 开头。"
 		return
@@ -90,7 +98,11 @@ func (a *App) AddDropped(text string) int {
 	if a.queue == nil {
 		return 0
 	}
-	a.queueLinks(urls, formats.PresetByLabel(a.q.presetLabel).ID, a.settings().Input.AutoDownload)
+	rest, took := a.takePanLinks(text, urls)
+	a.queueLinks(rest, formats.PresetByLabel(a.q.presetLabel).ID, a.settings().Input.AutoDownload)
+	if took {
+		return max(len(urls), 1)
+	}
 	return len(urls)
 }
 
@@ -277,7 +289,7 @@ func (a *App) findJob(id string) (engine.JobView, bool) {
 
 func (a *App) linkBar(c *ui.Context, p palette) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c, &a.q.link).Placeholder("粘贴视频或播放列表链接，可一次粘贴多个").Label("链接").
+		input := ui.TextInput(c, &a.q.link).Placeholder("粘贴视频、播放列表、网盘分享或磁力链接，可一次粘贴多个").Label("链接").
 			Height(controlHeight).Grow(1)
 		if input.Submitted() {
 			a.addLinks(true)
@@ -396,6 +408,23 @@ func thumbnail(c *ui.Context, p palette, src string) {
 // quality and size.
 func jobMeta(j engine.JobView) string {
 	var parts []string
+	if g := galleryOf(j); len(g) > 0 {
+		text := fmt.Sprintf("图文 · %d 张图片", len(g))
+		live := 0
+		for _, img := range g {
+			if img.Live != nil {
+				live++
+			}
+		}
+		if live > 0 {
+			text += fmt.Sprintf("（%d 张实况）", live)
+		}
+		parts = append(parts, text)
+		if j.Uploader != "" {
+			parts = append(parts, j.Uploader)
+		}
+		return strings.Join(parts, " · ")
+	}
 	if j.Combined || (j.Playlist != nil && len(j.Items) != 1) {
 		n := len(j.Items)
 		if n == 0 && j.Playlist != nil {
@@ -545,6 +574,14 @@ func (a *App) jobActions(c *ui.Context, p palette, j engine.JobView) {
 			if j.Existing != "" {
 				break
 			}
+			if len(galleryOf(j)) > 0 { // images only: no quality to choose
+				if ui.PrimaryButton(c, "").Size(32, 32).Padding(0).Label("开始下载").Tooltip("开始下载").Children(func() {
+					ui.Icon(c, iconPlay).FontSize(16)
+				}).Clicked() {
+					a.queue.Start(j.ID)
+				}
+				break
+			}
 			preset := formats.PresetByID(j.Preset).Label
 			if j.Custom != nil {
 				preset = formats.PresetByID(formats.PresetCustom).Label
@@ -591,6 +628,14 @@ func (a *App) jobActions(c *ui.Context, p palette, j engine.JobView) {
 			a.queue.Remove(j.ID)
 		}
 	})
+}
+
+// galleryOf is the images of a card that is an image post.
+func galleryOf(j engine.JobView) []ytdlp.GalleryImage {
+	if len(j.Items) == 1 && j.Items[0].Video != nil {
+		return j.Items[0].Video.Gallery
+	}
+	return nil
 }
 
 func firstDestination(j engine.JobView) string {

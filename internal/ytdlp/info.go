@@ -37,6 +37,25 @@ type Info struct {
 	FilesizeApprox    *int64                    `json:"filesize_approx"`
 	PlaylistCount     *int64                    `json:"playlist_count"`
 	Chapters          []InfoChapter             `json:"chapters"`
+	Gallery           []GalleryImage            `json:"lumadl_gallery"`
+}
+
+// GalleryImage is one image of an image post, as the app's yt-dlp plugin
+// (package sites) describes it, with the short video of a live photo.
+type GalleryImage struct {
+	URL     string            `json:"url"`
+	AltURLs []string          `json:"alt_urls,omitempty"`
+	Ext     string            `json:"ext,omitempty"`
+	Width   int               `json:"width,omitempty"`
+	Height  int               `json:"height,omitempty"`
+	Headers map[string]string `json:"http_headers,omitempty"`
+	Live    *GalleryLive      `json:"live,omitempty"`
+}
+
+// GalleryLive is the video of a live photo.
+type GalleryLive struct {
+	URL string `json:"url"`
+	Ext string `json:"ext,omitempty"`
 }
 
 // InfoThumbnail is a thumbnail candidate.
@@ -165,6 +184,9 @@ type Video struct {
 	Language string    `json:"language,omitempty"`
 	Chapters []Chapter `json:"chapters"`
 	Filesize *int64    `json:"filesize,omitempty"`
+	// Gallery holds the images of an image post: such a post downloads
+	// them rather than a format.
+	Gallery []GalleryImage `json:"gallery,omitempty"`
 }
 
 // PlaylistEntry is a video of a playlist; Index counts from 0 in the order
@@ -249,6 +271,7 @@ func parseSingle(info *Info) *Video {
 		v.Filesize = nonNegative(info.FilesizeApprox)
 	}
 	processFormats(v, info.Formats)
+	v.Gallery = info.Gallery
 	return v
 }
 

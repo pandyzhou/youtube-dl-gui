@@ -22,6 +22,18 @@ func SystemProxy(req *http.Request) (*url.URL, error) {
 	return proxyFor(server, req.URL.Scheme), nil
 }
 
+// SystemProxyURL is the proxy SystemProxy picks for rawURL, or "".
+func SystemProxyURL(rawURL string) string {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	if u, err := SystemProxy(req); err == nil && u != nil {
+		return u.String()
+	}
+	return ""
+}
+
 // proxyFor reads ProxyServer: "host:port" for every scheme, or
 // "http=host:port;https=host:port;socks=host:port".
 func proxyFor(server, scheme string) *url.URL {

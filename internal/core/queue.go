@@ -10,6 +10,7 @@ import (
 
 	"github.com/pandyzhou/youtube-dl-gui/internal/accel"
 	"github.com/pandyzhou/youtube-dl-gui/internal/engine"
+	"github.com/pandyzhou/youtube-dl-gui/internal/gallery"
 	"github.com/pandyzhou/youtube-dl-gui/internal/httpx"
 	"github.com/pandyzhou/youtube-dl-gui/internal/proc"
 	"github.com/pandyzhou/youtube-dl-gui/internal/secrets"
@@ -71,14 +72,7 @@ func ytdlpRunner(c *Core, tools *Tools) engine.Runner {
 // proxy, and none while yt-dlp must imitate a browser (the accelerator
 // cannot).
 func accelerator(c *Core) func(info []byte, ids []string, log func(string)) ([]byte, func(), error) {
-	server := accel.New(func() *http.Client {
-		network := c.Settings().Network
-		client := httpx.Client(network, 0)
-		if t, ok := client.Transport.(*http.Transport); ok && !network.EnableProxy {
-			t.Proxy = httpx.SystemProxy // as yt-dlp, which goes through it
-		}
-		return accel.ConfigureClient(client)
-	})
+	server := accel.New(func() *http.Client { return accel.ConfigureClient(downloadClient(c)) })
 	return func(info []byte, ids []string, log func(string)) ([]byte, func(), error) {
 		s := c.Settings()
 		if imp := s.Network.Impersonate; imp != "" && imp != "none" {
@@ -90,6 +84,17 @@ func accelerator(c *Core) func(info []byte, ids []string, log func(string)) ([]b
 		}
 		return p.Info, p.Release, nil
 	}
+}
+
+// downloadClient is the client for downloads the app makes itself: through
+// the proxy of the settings, else the system's, as yt-dlp goes.
+func downloadClient(c *Core) *http.Client {
+	network := c.Settings().Network
+	client := httpx.Client(network, 0)
+	if t, ok := client.Transport.(*http.Transport); ok && !network.EnableProxy {
+		t.Proxy = httpx.SystemProxy
+	}
+	return client
 }
 
 // NewEngine starts the download queue on the installed yt-dlp; downloads
@@ -132,6 +137,9 @@ func NewEngine(c *Core, tools *Tools, changed func(), events func(engine.Event))
 		OneStep: func() bool {
 			t := c.Settings().Translation
 			return t.Enabled && t.Output != translate.OutputFiles
+		},
+		Gallery: func(ctx context.Context, dir string, v *ytdlp.Video, progress func(int, int), log func(string)) (string, error) {
+			return gallery.Download(ctx, downloadClient(c), dir, v.Title, v.Gallery, progress, log)
 		},
 		OnChange: changed,
 		OnEvent:  events,

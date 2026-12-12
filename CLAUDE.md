@@ -11,7 +11,7 @@ Nothing is built or tested locally (see AGENTS.md): push the branch and read the
 - `gh run list --branch <branch>` / `gh run watch <id>` / `gh run view <id> --log-failed` to follow `Go CI` and `MyGo build (Windows)`.
 - `gh run download <id> -n go-screenshots` fetches the UI screenshots (light and dark, every page and settings section) to review a UI change.
 - Both workflows also have `workflow_dispatch`. They only trigger on changes to Go files, `go.mod`/`go.sum`, `mygo.json`, `resources/` or the workflow itself.
-- What CI runs, for reference: `gofmt -l`, `go vet ./...` (again with `GOOS=windows`), `go test ./...` with `SCREENSHOT_DIR` set, and `go tool mygo build -platform windows/amd64`. A single test would be `go test ./internal/engine -run TestName`.
+- What CI runs, for reference: `gofmt -l`, `go vet ./...` (again with `GOOS=windows`), `go test ./...` with `SCREENSHOT_DIR` set, and `go tool mygo build -platform windows/amd64`, all with the build tags `nowebtorrent,purego_utp` (set in `GOFLAGS` in both workflows; `internal/pan`'s BitTorrent library needs them). A single test would be `go test -tags nowebtorrent,purego_utp ./internal/engine -run TestName`.
 - CI runs `go mod tidy` and uploads the result as the `go-modules` artifact: after changing dependencies, take `go.mod`/`go.sum` from there instead of running go locally.
 
 ## Releases
@@ -42,14 +42,20 @@ Translation hooks into downloads through three `Deps` callbacks: `BeforeDownload
 
 Multi-connection downloads (`Deps.Accelerate`, package `accel`, on when the "下载连接数" setting — `Performance.ConcurrentFragments` — is above 1): the engine runs the download's arguments with `-J`, `accel.Server.Prepare` rewrites the chosen direct (single file HTTP) formats in that dump to point at a local HTTP server, and yt-dlp downloads with `--load-info-json` and `-f <ids>`, writing, resuming, merging and post-processing as usual while the server fetches each format in pieces over several connections and streams the bytes to yt-dlp in order. HLS/DASH, live and impersonated formats are declined; a declined or failed accelerated run falls back to the plain run (which keeps `youtube:formats=dashy`). The one-step path uses the same dump for its format selection.
 
+Image posts (`Video.Gallery`, filled from the plugin's `lumadl_gallery`) skip yt-dlp: `Deps.Gallery` (package `gallery`) downloads the images and live-photo videos into a folder named after the post.
+
 `persist.go` saves the queue as versioned JSON including the fetched info; running downloads come back paused.
+
+### Cloud drives, magnets and Telegram
+
+`internal/pan` is link-downloader's Go engine (GPL-3.0; see its README), used as a library: `pan/core` ties link detection, share providers (Baidu, Quark, 123, Mega, torrents), the task queue, QR sign-in, captchas and Telegram (`pan/provider/telegram`, gotd) together. `core.Pan` wraps it for the UI (network calls on goroutines, results through `onMain`), keeps its data in `<data>/pan`, and syncs the download folder, connection count and proxy into its settings before it starts. The 网盘与磁力 page (`ui/pan.go`, `ui/tg.go`, behind `ui.PanSource`) browses shares and channels and lists the tasks; links pasted on the queue page that `Detect` (or, when signed in, `TelegramLinks`) recognizes are handed to it. Keep the engine's code close to upstream so fixes can be ported.
 
 ### ytdlp, formats, translate, binaries
 
 - `ytdlp` is pure logic with no process handling: building arguments from settings, parsing `-J` info and progress lines, output templates, subtitle selection. Errors and warnings printed by yt-dlp are classified by the embedded `diagnostic_rules.json` into codes that `ui/diagnostics.go` explains. Much of it, with its tests, is ported from the original project — keep behaviour compatible when touching it.
 - `formats` holds the quality presets and link parsing (including the "video inside a playlist" choice in `mixed.go`).
 - `translate` fetches source subtitles with yt-dlp (json3 with word timings for YouTube auto captions, re-segmented into sentences), translates in batches through an OpenAI-compatible chat API with checkpoints for resuming (`checkpoint.go`, cache under `<data>/translate-cache`), and writes SRT/ASS (`output.go`).
-- `sites` is the app's yt-dlp plugin (Python, embedded, written to `<data>/yt-dlp-plugins` and passed with `--plugin-dirs` by `core.ytdlpRunner` when the installed yt-dlp is new enough): Douyin, Kuaishou and Xiaohongshu extractors, and `url_candidates` (official CDN nodes before PCDN) on bilibili formats, which `accel` speed-tests and switches between. It is adapted from link-downloader (GPL-3.0); keep the attribution in the file.
+- `sites` is the app's yt-dlp plugin (Python, embedded, written to `<data>/yt-dlp-plugins` and passed with `--plugin-dirs` by `core.ytdlpRunner` when the installed yt-dlp is new enough): Douyin, Kuaishou and Xiaohongshu extractors, bilibili uploader pages, image posts (`lumadl_gallery`, also patched into yt-dlp's TikTok, Twitter and Instagram extractors), and `url_candidates` (official CDN nodes before PCDN) on bilibili formats, which `accel` speed-tests and switches between. It is adapted from link-downloader (GPL-3.0); keep the attribution in the file. Test it with the installed yt-dlp: `yt-dlp --plugin-dirs internal/sites/plugin -J <url>`.
 - `binaries` installs yt-dlp, ffmpeg, ffprobe, deno and AtomicParsley from the Ed25519-signed manifest still published by the upstream project (jely2002), verifying SHA-256.
 
 ### UI

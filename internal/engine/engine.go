@@ -599,6 +599,10 @@ func (e *Engine) download(ctx context.Context, j *job, it *item) {
 		e.subtitlesOnly(ctx, j, it)
 		return
 	}
+	if it.video != nil && len(it.video.Gallery) > 0 && e.d.Gallery != nil {
+		e.downloadGallery(ctx, j, it)
+		return
+	}
 	settings := e.d.Settings()
 	e.mu.Lock()
 	if !e.alive(j) || it.status != StatusQueued {
@@ -789,6 +793,44 @@ func withLoad(args []string, path string, extra ...string) []string {
 	out := append([]string(nil), args[:len(args)-1]...)
 	out = append(out, extra...)
 	return append(out, "--load-info-json", path)
+}
+
+// downloadGallery downloads the images of an image post, without yt-dlp.
+func (e *Engine) downloadGallery(ctx context.Context, j *job, it *item) {
+	settings := e.d.Settings()
+	prefs := config.Preferences{}
+	if e.d.Preferences != nil {
+		prefs = e.d.Preferences()
+	}
+	dir := prefs.Paths.VideoDownloadDir
+	if dir == "" {
+		dir = settings.Output.DownloadDir
+	}
+	if dir == "" {
+		dir = e.d.FallbackDir
+	}
+	e.mu.Lock()
+	if !e.alive(j) || it.status != StatusQueued {
+		e.mu.Unlock()
+		return
+	}
+	it.status, it.stage = StatusDownloading, ytdlp.StageDownloading
+	video := it.video
+	e.mu.Unlock()
+	e.changed()
+	e.appendLog(j, fmt.Sprintf("[gallery] %d 张图片", len(video.Gallery)))
+	folder, err := e.d.Gallery(ctx, dir, video, func(done, total int) {
+		e.mu.Lock()
+		it.percent = float64(done) * 100 / float64(max(total, 1))
+		e.mu.Unlock()
+		e.changed()
+	}, func(line string) { e.appendLog(j, line) })
+	if folder != "" {
+		e.mu.Lock()
+		it.destination = ytdlp.Destination{Path: folder, Confidence: 100}
+		e.mu.Unlock()
+	}
+	e.finishDownload(ctx, j, it, 0, err)
 }
 
 // subtitlesOnly makes the subtitles of a file downloaded before.

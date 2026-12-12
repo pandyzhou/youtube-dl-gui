@@ -88,6 +88,21 @@ func main() {
 	defer core.KeepQueue(c, queue)() // saves before the queue closes
 	netimage.SetClient(httpx.Client(c.Settings().Network, 30*time.Second))
 
+	// Cloud drive shares, magnet links and torrents.
+	var pan appui.PanSource
+	onMain := func(fn func()) {
+		mygo.RunOnMain(func() {
+			fn()
+			redraw()
+		})
+	}
+	if p, err := core.NewPan(c, mygo.App.Version(), onMain, redraw); err != nil {
+		slog.Error("start the cloud drive downloader", "err", err)
+	} else {
+		defer p.Close()
+		pan = p
+	}
+
 	appui.Version = mygo.App.Version()
 	app := appui.New(appui.Deps{
 		Tools:       tools,
@@ -174,6 +189,7 @@ func main() {
 				})
 			}()
 		},
+		Pan: pan,
 	})
 	d = &desktop{core: c, queue: queue, app: app, window: window.Load, redraw: redraw}
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) { d.show() })

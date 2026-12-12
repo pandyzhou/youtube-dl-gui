@@ -19,3 +19,6 @@ mygo_windows_*.syso
 
 # Leftovers of the Tauri app
 node_modules
+
+# Telegram API credentials embedded at build time (see internal/pan/provider/telegram/builtin/README.md)
+internal/pan/provider/telegram/builtin/api.txt

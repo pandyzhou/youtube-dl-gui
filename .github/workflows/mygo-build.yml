@@ -32,7 +32,7 @@ jobs:
     permissions:
       contents: write # the release on main
     env:
-      GOFLAGS: -tags=mygo_nowebview
+      GOFLAGS: -tags=mygo_nowebview,nowebtorrent,purego_utp
       RELEASE: ${{ github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

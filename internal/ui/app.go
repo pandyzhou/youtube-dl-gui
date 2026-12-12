@@ -35,7 +35,7 @@ type navItem struct {
 }
 
 var (
-	mainNav   = []navItem{{"/queue", iconQueue, "下载队列"}}
+	mainNav   = []navItem{{"/queue", iconQueue, "下载队列"}, {"/pan", iconCloud, panTitle}}
 	footerNav = []navItem{{"/settings", iconSettings, "设置"}, {"/about", iconInfo, "关于"}}
 )
 
@@ -66,6 +66,8 @@ type Deps struct {
 	// AddExisting finds where a downloaded video came from and queues a
 	// job that makes its subtitles; done runs on the main thread.
 	AddExisting func(path string, done func(err error))
+	// Pan downloads cloud drive shares, magnet links and torrents.
+	Pan PanSource
 }
 
 // App is the state of the main window.
@@ -76,6 +78,8 @@ type App struct {
 	queue  QueueSource
 	q      queueState
 	s      settingsState
+	pan    panState
+	tg     tgState
 
 	// skipInstall shows the app over a failed tool install, so the proxy
 	// can be set; downloads stay unavailable until the tools exist.
@@ -128,6 +132,9 @@ func (a *App) View(c *ui.Context) {
 				case r.Match("/queue"):
 					r.Title("下载队列")
 					a.queuePage(c, p)
+				case r.Match("/pan"):
+					r.Title(panTitle)
+					a.panPage(c, p)
 				case r.Match("/settings"):
 					r.Title("设置")
 					a.settingsPage(c, p)
